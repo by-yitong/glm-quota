@@ -31,6 +31,7 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 # 窗口名（与 cc-switch 的 TIER_FIVE_HOUR / TIER_WEEKLY_LIMIT 对齐）
 TIER_FIVE_HOUR = "five_hour"
 TIER_WEEKLY = "weekly_limit"
+WINDOW_HOURS = 5.0  # five_hour 窗口时长（小时）
 
 
 @dataclass
@@ -61,6 +62,25 @@ def _millis_to_iso(ms: int) -> Optional[str]:
         return datetime.fromtimestamp(secs, tz=timezone.utc).isoformat()
     except (OSError, ValueError, OverflowError):
         return None
+
+
+def window_elapsed_frac(tier, queried_at_ms: int, hours: float = WINDOW_HOURS):
+    """5h 窗口已过时间占比 (0.0~1.0)。
+
+    窗口起点 = resets_at - hours；占比 = (queried_at - 起点) / hours。
+    resets_at 缺失/解析失败 → None（调用方应回退绝对阈值）。
+    """
+    if not tier or not tier.resets_at:
+        return None
+    try:
+        reset_ms = int(datetime.fromisoformat(tier.resets_at).timestamp() * 1000)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+    span_ms = int(hours * 3600_000)
+    if span_ms <= 0:
+        return None
+    frac = (queried_at_ms - (reset_ms - span_ms)) / span_ms
+    return max(0.0, min(1.0, frac))
 
 
 def default_config() -> dict:

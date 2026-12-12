@@ -67,15 +67,23 @@ def set_autostart(enabled: bool) -> None:
             pass
 
 
-# 用量阈值颜色（绿/橙/红）
-def _color_for_pct(pct):
+# 用量阈值颜色（绿/橙/红）。elapsed_frac=5h 窗口已过占比(0~1)，None 时回退绝对阈值。
+# 匀速基准线：把 100% 按时间分摊，base = max(elapsed_frac*100, 20) 是橙线
+# （下限 20 防刚重置时 base≈0 把 1~4% 误报成橙），达线即橙，绝对接近满(≥95%)即红，其余绿。
+def _color_for_pct(pct, elapsed_frac=None):
     if pct is None:
         return QColor(150, 150, 150)  # 灰：无数据
-    if pct >= 85:
-        return QColor(232, 80, 80)    # 红
-    if pct >= 60:
-        return QColor(230, 160, 50)   # 橙
-    return QColor(70, 180, 90)        # 绿
+    if elapsed_frac is None:          # 无时间数据：回退绝对阈值
+        if pct >= 85:
+            return QColor(232, 80, 80)    # 红
+        if pct >= 60:
+            return QColor(230, 160, 50)   # 橙
+        return QColor(70, 180, 90)        # 绿
+    if pct >= 95:                      # 红：绝对接近满（与时间无关）
+        return QColor(232, 80, 80)
+    if pct >= max(elapsed_frac * 100, 20):  # 橙：达到匀速线（下限 20）
+        return QColor(230, 160, 50)
+    return QColor(70, 180, 90)         # 绿：低于匀速线，安全
 
 
 def _make_icon_text(pct):
@@ -85,7 +93,7 @@ def _make_icon_text(pct):
     return "%d%%" % round(pct)
 
 
-def _make_icon(pct, errored=False):
+def _make_icon(pct, errored=False, elapsed_frac=None):
     """生成带文字的图标。
 
     用高分辨率源图绘制，再注册多尺寸(32/48/64)供托盘容器按需缩放，
@@ -99,7 +107,7 @@ def _make_icon(pct, errored=False):
         text_color = QColor(255, 255, 255)
         text = "ERR"
     else:
-        bg = _color_for_pct(pct)
+        bg = _color_for_pct(pct, elapsed_frac)
         text_color = QColor(255, 255, 255)
         text = _make_icon_text(pct)
 
@@ -403,21 +411,27 @@ class TrayApp:
         if result.ok:
             self.last_result = result
             pct = core.primary_percentage(result)
-            self._update_icon(pct, errored=False)
+            fh = core.tier_by_name(result, core.TIER_FIVE_HOUR)
+            ef = core.window_elapsed_frac(fh, result.queried_at) if fh else None
+            self._update_icon(pct, errored=False, elapsed_frac=ef)
             self._update_tooltip(result, pct)
             self._maybe_notify(pct)
         else:
             # 失败：保留上次成功值展示，但标红 + tooltip 带 error
             pct = core.primary_percentage(self.last_result) if self.last_result else None
             errored = not result.credential_valid  # key 失效才标红
-            self._update_icon(pct, errored=errored)
+            ef = None
+            if self.last_result and pct is not None:
+                fh = core.tier_by_name(self.last_result, core.TIER_FIVE_HOUR)
+                ef = core.window_elapsed_frac(fh, self.last_result.queried_at) if fh else None
+            self._update_icon(pct, errored=errored, elapsed_frac=ef)
             tip = result.error or "查询失败"
             if self.last_result and self.last_result.ok and not errored:
                 tip = "%s（展示为上次成功值）" % tip
             self.tray.setToolTip(tip[:200])
 
-    def _update_icon(self, pct, errored=False):
-        self.tray.setIcon(_make_icon(pct, errored=errored))
+    def _update_icon(self, pct, errored=False, elapsed_frac=None):
+        self.tray.setIcon(_make_icon(pct, errored=errored, elapsed_frac=elapsed_frac))
 
     def _update_tooltip(self, result, pct):
         parts = ["智谱 Coding Plan"]
